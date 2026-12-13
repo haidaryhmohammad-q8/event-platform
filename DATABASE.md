@@ -65,3 +65,66 @@ and is shown here in Kuwait time (UTC+3).
 
 Running `seed.sql` again would add duplicate copies of these events, because it has no
 check for existing rows.
+
+## Questions
+
+Both queries are read-only `SELECT`s, saved in [`supabase/queries.sql`](supabase/queries.sql).
+They read the live table, so their answers change as events are added or dates pass.
+The answers below are the actual results from running them on 2026-12-13 at 18:58 Kuwait time.
+
+### 1. What are the free upcoming events, sorted by date?
+
+```sql
+select title, area, venue, event_date, start_time
+from public.events
+where is_free = true
+  and (
+    event_date > (now() at time zone 'Asia/Kuwait')::date
+    or (
+      event_date = (now() at time zone 'Asia/Kuwait')::date
+      and start_time >= (now() at time zone 'Asia/Kuwait')::time
+    )
+  )
+order by event_date, start_time;
+```
+
+**How it works:**
+- `is_free = true` keeps only free events.
+- "Upcoming" means the event has not started yet. `now() at time zone 'Asia/Kuwait'` gives the
+  current Kuwait date and time, whatever time zone the database server uses. An event counts if
+  its date is after today, or it is today and its start time has not passed.
+- Results are sorted by date, then by start time.
+
+**Answer:**
+
+| Title                  | Area    | Venue           | Date       | Start time |
+|------------------------|---------|-----------------|------------|------------|
+| AI Workshop            | Salmiya | Training Center | 2026-12-17 | 17:00      |
+| Winter Family Festival | Wafra   | Wafra Farm      | 2026-12-18 | 15:00      |
+
+The Photography Workshop is not listed because it is not free.
+
+### 2. How many events are available in each category?
+
+```sql
+select category, count(*) as total_events
+from public.events
+group by category
+order by total_events desc, category;
+```
+
+**How it works:**
+- `group by category` puts events with the same category together.
+- `count(*)` counts the events in each group.
+- Results show the biggest categories first, then alphabetically when counts are equal.
+- This counts all events in the table, past and future.
+
+**Answer:**
+
+| Category   | Total events |
+|------------|--------------|
+| Education  | 1            |
+| Family     | 1            |
+| Technology | 1            |
+
+Each category has one event, so they are listed alphabetically.
