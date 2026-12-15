@@ -2,8 +2,24 @@
 
 The Event Platform uses a Supabase (PostgreSQL) database to store local events in Kuwait.
 
-The migration that created this schema is saved in
-[`supabase/migrations/20261213154710_create_events_table.sql`](supabase/migrations/20261213154710_create_events_table.sql).
+The migrations that created this schema are saved in `supabase/migrations/`:
+
+- [`20261213154710_create_events_table.sql`](supabase/migrations/20261213154710_create_events_table.sql) creates `events`.
+- [`20261215135931_create_attendees_table.sql`](supabase/migrations/20261215135931_create_attendees_table.sql) creates `attendees`.
+
+## Tables at a glance
+
+| Table       | One row is…                         |
+|-------------|-------------------------------------|
+| `events`    | One event                           |
+| `attendees` | One person attending one event      |
+
+```
+events (1) ──────< attendees (many)
+  id  ◄──────────── event_id
+```
+
+One event can have many attendees. Each attendee row belongs to exactly one event.
 
 ## Table: `public.events`
 
@@ -47,6 +63,40 @@ RLS is **enabled** and there are **no policies yet**. This means nothing can be 
 through the public Supabase API (the `anon` and `authenticated` roles). Only admin access
 (the service role or the Supabase dashboard) can use the table. A read policy must be added
 before the website can show events.
+
+## Table: `public.attendees`
+
+Each row is one person attending one event.
+
+| Column          | Type          | Required | Default             | Why it exists |
+|-----------------|---------------|----------|---------------------|---------------|
+| `id`            | `uuid`        | Yes      | `gen_random_uuid()` | Unique ID for each registration (primary key). Generated automatically. |
+| `event_id`      | `uuid`        | Yes      |                     | The event this person is attending. Links to `events.id` (foreign key). |
+| `full_name`     | `text`        | Yes      |                     | The attendee's name. |
+| `email`         | `text`        | Yes      |                     | How to contact the attendee. |
+| `phone`         | `text`        | No       |                     | Optional phone number. Stored as text so it can keep a leading `+` or zeros. |
+| `registered_at` | `timestamptz` | Yes      | `now()`             | When the person registered. Set automatically. |
+
+### How it connects to `events`
+
+- **Foreign key** `attendees_event_id_fkey`: `attendees.event_id` must match an `id` that exists in
+  `events`. The database rejects an attendee for an event that does not exist.
+- **One-to-many**: one event can have many attendees, and each attendee row belongs to one event.
+  The link is stored on the "many" side (`attendees`). The `events` table itself did not change.
+- **Deleting an event**: the foreign key uses PostgreSQL's default behaviour (`NO ACTION`). An event
+  that still has attendees cannot be deleted; its attendees must be removed first.
+
+### Constraints and indexes
+
+- **Primary key** `attendees_pkey` on `id` (this also creates the only index on the table).
+- **Foreign key** `attendees_event_id_fkey` on `event_id`, referencing `events(id)`.
+- No other validation rules, uniqueness rules or indexes, to keep the table simple.
+
+### Row Level Security (RLS)
+
+RLS is **enabled** with **no policies yet**, the same as `events`. Nothing can be read or written
+through the public Supabase API; only admin access can use the table. This matters because the table
+holds personal data (names, emails, phone numbers).
 
 ## Sample data
 
