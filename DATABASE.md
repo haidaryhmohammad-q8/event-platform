@@ -201,6 +201,106 @@ on the website.
 | Open the image's public URL | Browser / API | Works: HTTP 200, `image/png` |
 | The 3 original events | Database | Unchanged (compared with a snapshot); `banner_url` is empty |
 
+## Edge Function: `generate-event-description`
+
+Writes a two-sentence description for a new event with a free AI model, so the Create Event form
+can fill in the description automatically. The code is in
+[`supabase/functions/generate-event-description/index.ts`](supabase/functions/generate-event-description/index.ts).
+
+```
+Browser ──► Supabase: /functions/v1/generate-event-description ──► OpenRouter (free model)
+            (the OpenRouter key is read here, from Supabase Secrets)
+```
+
+The website only ever calls Supabase. It never contacts OpenRouter and never sees the OpenRouter key.
+
+### What it does
+
+1. Accepts `POST` with JSON `{ "title", "area", "venue" }`. Each must be text of 1–120 characters,
+   otherwise it returns **400**.
+2. Reads `OPENROUTER_API_KEY` from **Supabase Edge Function Secrets** (`Deno.env.get`). If it is
+   missing it returns **500** with a general message.
+3. Asks OpenRouter for exactly two English sentences based only on the title, area and venue, with
+   no invented dates, prices or people. Reasoning is turned off (`effort: "none"`) because two
+   sentences don't need it, and the reply is limited to `max_tokens: 2000`.
+4. Models, tried in order, **free only**:
+   - `google/gemma-4-31b-it:free`
+   - `nvidia/nemotron-3.5-lightning:free`, a free fallback used only if the first fails.
+
+   The code refuses any model whose name does not end in `:free`, so it can never use a paid model.
+   Each model has 25 seconds.
+5. Cleans the reply (removes quotes and formatting, keeps the first two sentences) and returns
+   `{ "description": "…" }`. If both models fail it returns **502**
+   `{ "error": "Could not generate a description right now." }`.
+6. Logs only short status lines such as `OpenRouter … returned HTTP 429`, never the key and never
+   OpenRouter's full reply.
+
+### Access permissions (current)
+
+| Check | Setting | Effect |
+|-------|---------|--------|
+| Supabase gateway | `verify_jwt = true` | Supabase rejects calls without a valid project key before the code runs. Tested: the project's publishable key (`sb_publishable_…`) **is accepted** with `verify_jwt` on, so it did not need to be turned off. No key → 401, wrong key → 401. |
+| Key check in the code | `apikey` header must be the project's public key | A second check inside the function. |
+| CORS | `https://event-platform-lyart-five.vercel.app` and `http://localhost:<any port>` | Browsers on other websites cannot read the function's replies. |
+| Method | `POST` only (plus `OPTIONS` for CORS) | Other methods → 405. |
+| Database | none | The function does not read or write any table or Storage file. |
+
+> **Public for now:** the publishable key is public by design (every visitor's browser has it), so
+> anyone who knows the website can call this function and use up the free OpenRouter allowance.
+> They cannot see the OpenRouter key or change any data. This should be locked down later, for
+> example with authentication or rate limiting.
+
+### Where the OpenRouter key is (and is not)
+
+| Place | Key present? |
+|-------|--------------|
+| Supabase Edge Function Secrets (`OPENROUTER_API_KEY`) | **Yes, only here** |
+| Function source code / GitHub (whole history) | No: the code only reads the secret by name |
+| `.env.local`, Vercel environment variables | No: Vercel only has `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` |
+| Website JavaScript bundles | No: no mention of OpenRouter at all |
+| Browser requests | No: the browser sends only `apikey`, `content-type`, `x-client-info` and the title/area/venue to Supabase |
+| Edge Function logs | No: checked all 54 log lines |
+
+**Why the key must not be written in the source code:** the function's code is saved in this
+public GitHub repository. A key written in it would be readable by anyone on the internet, and
+would stay in the git history even after being deleted from the file. Automated bots scan public
+repositories for keys within minutes. Someone could then use the key for their own AI requests:
+using up the account's free limits, running up charges if paid credits or models are ever enabled,
+or getting the account suspended for abuse. Changing the key would then mean editing and
+redeploying code, instead of just updating the secret in Supabase.
+
+### How the website uses it
+
+On the Create Event form (`/events/new`):
+
+- When the title, area and venue are all filled in and the user leaves one of those fields, the
+  form calls the function. There is no extra button.
+- While waiting, the form shows 🤔 "Writing a description…". The form stays fully usable.
+- The description box is filled in automatically and can be edited.
+- A description the user typed or edited themselves is **never** replaced.
+- An AI description the user has not edited is replaced if the title or location changes.
+- The same title and location are never sent twice. A newer request cancels an older one.
+- If the function fails, the form says "Couldn't suggest a description. You can write your own."
+  and everything else works as normal.
+
+### Test results (2026-12-15)
+
+| Test | Result |
+|------|--------|
+| Call with the publishable key, `verify_jwt` on | Works: 200 with two sentences, about 1–2 seconds |
+| Call without a key / with a wrong key | Refused by Supabase: 401 |
+| Missing venue / 130-character title / `GET` | 400 / 400 / 405 |
+| Browser: fill title, area, venue | 🤔 shown, then the description filled in automatically |
+| Browser: leave a field with unchanged values | No new request |
+| Browser: change the venue (AI text not edited) | New description for the new venue |
+| Browser: edit the AI text, then change the venue | Edited text kept; no request sent |
+| Browser: type a description first, then fill the fields | No request sent; text kept |
+| Browser: function fails (simulated 502) | Friendly message; manual description, image choice and the Create button all work |
+| Browser network | Only `…supabase.co/functions/v1/generate-event-description`; no request to OpenRouter |
+| Image checks still work | 6 MB file rejected; 36 KB PNG accepted |
+
+No events were saved during these tests (the table still has 5 events).
+
 ## Table: `public.attendees`
 
 Each row is one person attending one event.

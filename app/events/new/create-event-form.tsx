@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
+import { useRef, useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import {
   supabase,
@@ -8,6 +8,7 @@ import {
   BANNER_TYPES,
   MAX_BANNER_BYTES,
 } from "@/lib/supabase";
+import { useAutoDescription } from "./use-auto-description";
 
 type Status = "idle" | "uploading" | "saving";
 
@@ -27,8 +28,25 @@ export function CreateEventForm() {
   const [error, setError] = useState<string | null>(null);
   const [fileError, setFileError] = useState<string | null>(null);
   const [isFree, setIsFree] = useState<boolean | null>(null);
+  const formRef = useRef<HTMLFormElement>(null);
+  const { description, onDescriptionChange, suggest, aiStatus } =
+    useAutoDescription();
 
   const busy = status !== "idle";
+
+  // When the user leaves the title, area or venue field, ask for a
+  // description if all three are filled in (the hook decides whether to ask).
+  function onLocationBlur() {
+    const form = formRef.current;
+    if (!form) return;
+    const value = (name: string) =>
+      (form.elements.namedItem(name) as HTMLInputElement | null)?.value ?? "";
+    void suggest({
+      title: value("title"),
+      area: value("area"),
+      venue: value("venue"),
+    });
+  }
 
   function onFileChange(file: File | undefined) {
     setFileError(file ? checkBanner(file) : null);
@@ -81,7 +99,7 @@ export function CreateEventForm() {
     const free = text("is_free") === "true";
     const { error: insertError } = await supabase.from("events").insert({
       title: text("title"),
-      description: text("description") || null,
+      description: description.trim() || null,
       category: text("category"),
       area: text("area"),
       venue: text("venue"),
@@ -106,16 +124,55 @@ export function CreateEventForm() {
   }
 
   return (
-    <form onSubmit={onSubmit} className="space-y-5">
-      <Field label="Title" name="title" required />
-      <Field label="Description" name="description" textarea />
+    <form ref={formRef} onSubmit={onSubmit} className="space-y-5">
+      <Field label="Title" name="title" required onBlur={onLocationBlur} />
 
       <div className="grid gap-5 sm:grid-cols-2">
         <Field label="Category" name="category" required placeholder="e.g. Music" />
-        <Field label="Area" name="area" required placeholder="e.g. Salmiya" />
+        <Field
+          label="Area"
+          name="area"
+          required
+          placeholder="e.g. Salmiya"
+          onBlur={onLocationBlur}
+        />
       </div>
 
-      <Field label="Venue" name="venue" required />
+      <Field label="Venue" name="venue" required onBlur={onLocationBlur} />
+
+      <div>
+        <div className="flex items-center justify-between gap-2">
+          <label htmlFor="description" className={labelClass}>
+            Description{" "}
+            <span className="font-normal text-zinc-500">(optional)</span>
+          </label>
+          {aiStatus === "thinking" && (
+            <span
+              role="status"
+              className="flex items-center gap-1.5 text-xs text-zinc-500"
+            >
+              <span aria-hidden className="animate-pulse text-base">
+                🤔
+              </span>
+              Writing a description…
+            </span>
+          )}
+        </div>
+        <textarea
+          id="description"
+          name="description"
+          rows={3}
+          value={description}
+          onChange={(e) => onDescriptionChange(e.target.value)}
+          placeholder="A short description is suggested after you enter the title, area and venue."
+          className={inputClass}
+        />
+        {aiStatus === "failed" && (
+          <p role="status" className="mt-1 text-xs text-zinc-500">
+            Couldn&apos;t suggest a description. You can write your own.
+          </p>
+        )}
+      </div>
 
       <div className="grid gap-5 sm:grid-cols-3">
         <Field label="Date" name="event_date" type="date" required />
