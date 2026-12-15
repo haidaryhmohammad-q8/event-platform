@@ -9,11 +9,24 @@ if (!url || !key) {
   );
 }
 
-// Uses the public (publishable) key: it can only do what RLS allows,
-// which for this project is reading the events table.
+// Uses the public (publishable) key: it can only do what RLS allows.
+// For this project that is reading and creating events, and uploading
+// new files to the event-banners bucket. Nothing else.
 export const supabase = createClient(url, key, {
   auth: { persistSession: false },
 });
+
+export const BANNER_BUCKET = "event-banners";
+export const MAX_BANNER_BYTES = 5 * 1024 * 1024; // 5 MB, same as the bucket limit
+
+// Same list as the bucket's allowed MIME types. Maps each type to the
+// file extension used for the stored file name.
+export const BANNER_TYPES: Record<string, string> = {
+  "image/jpeg": "jpg",
+  "image/png": "png",
+  "image/webp": "webp",
+  "image/gif": "gif",
+};
 
 export type Event = {
   id: string;
@@ -27,4 +40,5 @@ export type Event = {
   end_time: string | null;
   is_free: boolean;
   ticket_price: number | null;
+  banner_url: string | null;
 };

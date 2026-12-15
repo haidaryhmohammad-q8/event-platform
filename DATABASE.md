@@ -9,6 +9,8 @@ The migrations that created this schema are saved in `supabase/migrations/`:
 - [`20261215143947_add_ticket_price_to_events.sql`](supabase/migrations/20261215143947_add_ticket_price_to_events.sql) adds `ticket_price` to `events`.
 - [`20261215145129_allow_public_read_events.sql`](supabase/migrations/20261215145129_allow_public_read_events.sql) adds the public read policy on `events`.
 - [`20261215145359_grant_select_events_to_public_roles.sql`](supabase/migrations/20261215145359_grant_select_events_to_public_roles.sql) grants read access on `events` to the public roles.
+- [`20261215151302_add_banner_url_to_events.sql`](supabase/migrations/20261215151302_add_banner_url_to_events.sql) adds `banner_url` to `events`.
+- [`20261215151310_allow_public_event_creation_and_banner_uploads.sql`](supabase/migrations/20261215151310_allow_public_event_creation_and_banner_uploads.sql) lets visitors create events, creates the `event-banners` Storage bucket and lets visitors upload new banner images.
 
 ## Tables at a glance
 
@@ -42,6 +44,7 @@ Each row is one event.
 | `is_free`     | `boolean`     | Yes      |                     | Whether the event is free (`true`) or paid (`false`). Used for filtering. Has no default, so every event must state it. |
 | `created_at`  | `timestamptz` | Yes      | `now()`             | When the row was added. Set automatically. |
 | `ticket_price` | `numeric(10,3)` | No     |                     | Ticket price in Kuwaiti Dinar (KWD). Three decimal places because 1 KWD = 1,000 fils; up to 9,999,999.999. `numeric` stores exact values, so prices never get rounding errors. Added later by its own migration. |
+| `banner_url`  | `text`        | No       |                     | Public URL of the event's banner image in the `event-banners` Storage bucket. Empty (`null`) when the event has no image. Must point to that bucket (see the insert policy below). |
 
 `ticket_price` is not linked to `is_free` by any rule: the database does not stop a free event
 from having a price above zero. Keeping the two consistent is up to whoever adds the data.
@@ -86,20 +89,117 @@ the `anon` role. Two separate locks both have to allow it:
    using (true);
    ```
 
-Only reading is allowed. There is no `insert`, `update` or `delete` privilege or policy for the
-public roles, so the website and its visitors cannot add, change or remove events. Only admin access
-(the service role or the Supabase dashboard) can do that.
+3. **Creating events (temporary, Day 8 Part 1)**: visitors can add new events from the website's
+   Create Event form. The grant only covers the columns a visitor fills in, so `id` and
+   `created_at` are always set by the database:
+
+   ```sql
+   grant insert (title, description, category, area, venue,
+                 event_date, start_time, end_time, is_free,
+                 ticket_price, banner_url)
+   on public.events to anon, authenticated;
+
+   create policy "Anyone can create events"
+   on public.events
+   for insert
+   to anon, authenticated
+   with check (
+     banner_url is null
+     or banner_url like 'https://ejakcbcuufdykbybfiso.supabase.co/storage/v1/object/public/event-banners/%'
+   );
+   ```
+
+   The policy only accepts an empty `banner_url` or a link into this project's `event-banners`
+   bucket, so nobody can attach an image from another website. The table's existing checks
+   (required fields, not blank) still apply.
+
+There is no `update` or `delete` privilege or policy for the public roles, so visitors cannot change
+or remove events. Only admin access (the service role or the Supabase dashboard) can do that.
+
+> **Temporary:** anyone with the website link can create events without signing in. This is
+> deliberate for now and should be locked down (for example with authentication) later.
 
 **Verified on 2026-12-15** with the publishable key, through the Supabase API:
 
-| Action               | Result |
-|----------------------|--------|
-| Read `events`        | Allowed: returns all 3 events |
-| Insert into `events` | Refused (`permission denied`) |
-| Update `events`      | Refused (`permission denied`) |
-| Delete from `events` | Refused (`permission denied`) |
-| Read `attendees`     | Refused (`permission denied`) |
-| Insert into `attendees` | Refused (`permission denied`) |
+| Action                                   | Result |
+|------------------------------------------|--------|
+| Read `events`                            | Allowed |
+| Insert into `events` (allowed columns)   | Allowed (tested from the website, see [Storage](#storage-event-banners)) |
+| Insert with `banner_url` from another site | Refused (row-level security) |
+| Insert that sets `id`                    | Refused (`permission denied`) |
+| Update `events`                          | Refused (`permission denied`) |
+| Delete from `events`                     | Refused (`permission denied`) |
+| Read `attendees`                         | Refused (`permission denied`) |
+| Insert into `attendees`                  | Refused (`permission denied`) |
+
+## Storage: `event-banners`
+
+Banner images for events are stored in a Supabase Storage bucket. The image's public URL is saved
+in `events.banner_url`.
+
+### The bucket
+
+```sql
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values ('event-banners', 'event-banners', true, 5242880,
+        array['image/jpeg', 'image/png', 'image/webp', 'image/gif']);
+```
+
+| Setting              | Value | Why |
+|----------------------|-------|-----|
+| `public`             | `true` | Anyone can view an image through its public URL, so it can be shown on event cards. |
+| `file_size_limit`    | `5242880` (5 MB) | Supabase itself rejects bigger files, even if someone skips the website's own check. |
+| `allowed_mime_types` | JPEG, PNG, WebP, GIF | Supabase itself rejects other file types. SVG is excluded on purpose because it can contain scripts. |
+
+### Upload policy
+
+```sql
+create policy "Anyone can upload event banners"
+on storage.objects
+for insert
+to anon, authenticated
+with check (
+  bucket_id = 'event-banners'
+  and lower(storage.extension(name)) in ('jpg', 'jpeg', 'png', 'webp', 'gif')
+);
+```
+
+- **Only `insert`**: visitors can add new files, and only with an image file extension.
+- **No `update` or `delete` policy**: visitors cannot replace (overwrite) or remove any file.
+- The website names each file with a random UUID (for example `893e0f15-….png`), so uploads never
+  clash with each other.
+
+> **Temporary:** anyone can upload images without signing in. If an image uploads but the event
+> then fails to save, the image stays in the bucket without an event.
+
+### How the website uses it
+
+1. The Create Event form (`/events/new`) checks the image first: JPG, PNG, WebP or GIF, 5 MB or
+   smaller. Otherwise it shows a friendly message and does not upload.
+2. It uploads the image to `event-banners` (the button shows "Uploading image…"), then creates the
+   event with the image's public URL in `banner_url` ("Creating event…").
+3. Event cards show the banner image, or a grey placeholder when `banner_url` is empty.
+
+### Test results (2026-12-15)
+
+The two test events and the test image were kept on purpose so they can be checked in Supabase and
+on the website.
+
+| Test | Where | Result |
+|------|-------|--------|
+| Upload a 36 KB PNG and create **Night Market Test** (paid, 3.500 KWD) | Website | Passed: file stored as `893e0f15-9420-4433-b3c4-8c78ab1eb5cd.png`, `banner_url` saved, image shown on the card |
+| Create **Beach Cleanup Test** without an image (free) | Website | Passed: `banner_url` is `null`, placeholder shown on the card |
+| Choose a 6 MB file | Website | Rejected: "Image must be 5 MB or smaller." Submit button disabled |
+| Choose a text file | Website | Rejected: "Please choose a JPG, PNG, WebP or GIF image." |
+| Upload a 6 MB file | Storage API | Rejected: 413 `EntityTooLarge` |
+| Upload `text/plain` (as `.txt` and as `.png`) | Storage API | Rejected: 415 `InvalidMimeType` |
+| Upload an SVG | Storage API | Rejected: 415 `InvalidMimeType` |
+| Upload an image named `.exe` | Storage API | Rejected: row-level security |
+| Overwrite the test image (PUT, and upsert) | Storage API | Rejected: row-level security |
+| Upload again with the same name | Storage API | Rejected: 409 `KeyAlreadyExists` |
+| Delete the test image (single and bulk) | Storage API | Not deleted; the image is still there |
+| Open the image's public URL | Browser / API | Works: HTTP 200, `image/png` |
+| The 3 original events | Database | Unchanged (compared with a snapshot); `banner_url` is empty |
 
 ## Table: `public.attendees`
 
