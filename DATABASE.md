@@ -6,6 +6,7 @@ The migrations that created this schema are saved in `supabase/migrations/`:
 
 - [`20261213154710_create_events_table.sql`](supabase/migrations/20261213154710_create_events_table.sql) creates `events`.
 - [`20261215135931_create_attendees_table.sql`](supabase/migrations/20261215135931_create_attendees_table.sql) creates `attendees`.
+- [`20261215143947_add_ticket_price_to_events.sql`](supabase/migrations/20261215143947_add_ticket_price_to_events.sql) adds `ticket_price` to `events`.
 
 ## Tables at a glance
 
@@ -38,6 +39,10 @@ Each row is one event.
 | `end_time`    | `time`        | No       |                     | The time the event ends, if known. It is not required to be later than `start_time`, because events can run past midnight. |
 | `is_free`     | `boolean`     | Yes      |                     | Whether the event is free (`true`) or paid (`false`). Used for filtering. Has no default, so every event must state it. |
 | `created_at`  | `timestamptz` | Yes      | `now()`             | When the row was added. Set automatically. |
+| `ticket_price` | `numeric(10,3)` | No     |                     | Ticket price in Kuwaiti Dinar (KWD). Three decimal places because 1 KWD = 1,000 fils; up to 9,999,999.999. `numeric` stores exact values, so prices never get rounding errors. Added later by its own migration. |
+
+`ticket_price` is not linked to `is_free` by any rule: the database does not stop a free event
+from having a price above zero. Keeping the two consistent is up to whoever adds the data.
 
 ### Constraints
 
@@ -212,3 +217,44 @@ where id = '66758e3e-9f25-4d76-a680-f46e8e04da28';
 | Title       | Area    | Venue           | Date       | Start | End   | Free |
 |-------------|---------|-----------------|------------|-------|-------|------|
 | AI Workshop | Salmiya | Training Center | 2026-12-17 | 18:00 | 20:00 | Yes  |
+
+### 2026-12-15: Added `ticket_price` and filled it for all three events
+
+First the column was added (saved as a migration):
+
+```sql
+alter table public.events
+add column ticket_price numeric(10,3);
+```
+
+Then each event's price was set by its unique ID:
+
+```sql
+update public.events
+set ticket_price = case id
+  when '66758e3e-9f25-4d76-a680-f46e8e04da28' then 0.000   -- AI Workshop
+  when 'ff27de3e-3d9c-48ce-9735-23735fc80ce8' then 0.000   -- Winter Family Festival
+  when '8e283502-e0fc-48bd-8d69-ca00c4b9079b' then 15.000  -- Photography Workshop
+end
+where id in (
+  '66758e3e-9f25-4d76-a680-f46e8e04da28',
+  'ff27de3e-3d9c-48ce-9735-23735fc80ce8',
+  '8e283502-e0fc-48bd-8d69-ca00c4b9079b'
+);
+```
+
+**How it works:**
+- `alter table ... add column` adds the new column. Existing rows start with no value (`null`).
+- `case id ... end` gives each event its own price, picked by its unique ID.
+- `where id in (...)` limits the change to exactly these three rows. Only `ticket_price` is set.
+
+**Verified after running:**
+- `ticket_price` has type `numeric(10,3)`, is optional and has no default.
+- All other columns in all three rows are exactly as before.
+- The table still has 3 events, and `attendees` still has 0 rows.
+
+| Title                  | Free | Ticket price (KWD) |
+|------------------------|------|--------------------|
+| AI Workshop            | Yes  | 0.000              |
+| Winter Family Festival | Yes  | 0.000              |
+| Photography Workshop   | No   | 15.000             |
