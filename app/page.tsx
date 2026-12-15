@@ -1,69 +1,137 @@
-import Image from "next/image";
+import { Suspense } from "react";
+import { connection } from "next/server";
+import { supabase, type Event } from "@/lib/supabase";
 
 export default function Home() {
   return (
-    <div className="flex flex-col flex-1 items-center justify-center bg-zinc-50 font-sans dark:bg-black">
-      <main className="flex flex-1 w-full max-w-3xl flex-col items-center justify-between py-32 px-16 bg-white dark:bg-black sm:items-start">
-        <Image
-          className="dark:invert h-5 w-[100px]"
-          src="/next.svg"
-          alt="Next.js logo"
-          width={100}
-          height={20}
-          priority
-        />
-        <div className="flex flex-col items-center gap-6 text-center sm:items-start sm:text-left">
-          <h1 className="max-w-xs text-3xl font-semibold leading-10 tracking-tight text-black dark:text-zinc-50">
-            To get started, edit the{" "}
-            <code className="rounded bg-black/[.06] px-1.5 py-0.5 font-mono text-[0.9em] dark:bg-white/[.08]">
-              page.tsx
-            </code>{" "}
-            file.
-          </h1>
-          <p className="max-w-md text-lg leading-8 text-zinc-600 dark:text-zinc-400">
-            Looking for a starting point or more instructions? Head over to{" "}
-            <a
-              href="https://vercel.com/templates?framework=next.js&utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Templates
-            </a>{" "}
-            or the{" "}
-            <a
-              href="https://nextjs.org/learn?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Learning
-            </a>{" "}
-            center.
-          </p>
-        </div>
-        <div className="flex flex-col gap-4 text-base font-medium sm:flex-row">
-          <a
-            className="flex h-12 w-full items-center justify-center gap-2 rounded-full bg-foreground px-5 text-background transition-colors hover:bg-[#383838] dark:hover:bg-[#ccc] md:w-[158px]"
-            href="https://vercel.com/new?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            <Image
-              className="dark:invert h-[14px] w-4"
-              src="/vercel.svg"
-              alt="Vercel logomark"
-              width={16}
-              height={14}
-            />
-            Deploy Now
-          </a>
-          <a
-            className="flex h-12 w-full items-center justify-center rounded-full border border-solid border-black/[.08] px-5 transition-colors hover:border-transparent hover:bg-black/[.04] dark:border-white/[.145] dark:hover:bg-[#1a1a1a] md:w-[158px]"
-            href="https://nextjs.org/docs?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Documentation
-          </a>
-        </div>
-      </main>
-    </div>
+    <main className="mx-auto w-full max-w-5xl flex-1 px-4 py-10 sm:px-6 sm:py-16">
+      <header className="mb-8 sm:mb-12">
+        <h1 className="text-3xl font-semibold tracking-tight text-zinc-900 sm:text-4xl dark:text-zinc-50">
+          Event Platform
+        </h1>
+        <p className="mt-2 text-zinc-600 dark:text-zinc-400">
+          Discover local events in Kuwait.
+        </p>
+      </header>
+
+      <Suspense
+        fallback={<p className="text-zinc-500">Loading events…</p>}
+      >
+        <EventList />
+      </Suspense>
+    </main>
   );
+}
+
+async function EventList() {
+  // Read fresh data from Supabase on every request.
+  await connection();
+
+  const { data, error } = await supabase
+    .from("events")
+    .select(
+      "id, title, description, category, area, venue, event_date, start_time, end_time, is_free, ticket_price",
+    )
+    .order("event_date", { ascending: true })
+    .order("start_time", { ascending: true });
+
+  if (error) {
+    return (
+      <p
+        role="alert"
+        className="rounded-lg border border-red-200 bg-red-50 p-4 text-red-800 dark:border-red-900 dark:bg-red-950 dark:text-red-200"
+      >
+        Could not load events right now. Please try again later.
+      </p>
+    );
+  }
+
+  const events = (data ?? []) as Event[];
+
+  if (events.length === 0) {
+    return <p className="text-zinc-500">No events yet.</p>;
+  }
+
+  return (
+    <ul className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+      {events.map((event) => (
+        <li key={event.id}>
+          <EventCard event={event} />
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function EventCard({ event }: { event: Event }) {
+  return (
+    <article className="flex h-full flex-col rounded-xl border border-zinc-200 bg-white p-5 shadow-sm dark:border-zinc-800 dark:bg-zinc-900">
+      <div className="mb-3 flex items-center justify-between gap-2">
+        <span className="rounded-full bg-zinc-100 px-2.5 py-0.5 text-xs font-medium text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300">
+          {event.category}
+        </span>
+        <span
+          className={
+            event.is_free
+              ? "text-sm font-semibold text-emerald-700 dark:text-emerald-400"
+              : "text-sm font-semibold text-zinc-900 dark:text-zinc-100"
+          }
+        >
+          {formatPrice(event)}
+        </span>
+      </div>
+
+      <h2 className="text-lg font-semibold text-zinc-900 dark:text-zinc-50">
+        {event.title}
+      </h2>
+
+      {event.description && (
+        <p className="mt-1 text-sm text-zinc-600 dark:text-zinc-400">
+          {event.description}
+        </p>
+      )}
+
+      <dl className="mt-4 space-y-1.5 text-sm text-zinc-700 dark:text-zinc-300">
+        <div className="flex gap-2">
+          <dt className="w-12 shrink-0 text-zinc-500">Date</dt>
+          <dd>{formatDate(event.event_date)}</dd>
+        </div>
+        <div className="flex gap-2">
+          <dt className="w-12 shrink-0 text-zinc-500">Time</dt>
+          <dd>
+            {formatTime(event.start_time)}
+            {event.end_time && ` – ${formatTime(event.end_time)}`}
+          </dd>
+        </div>
+        <div className="flex gap-2">
+          <dt className="w-12 shrink-0 text-zinc-500">Place</dt>
+          <dd>
+            {event.venue}, {event.area}
+          </dd>
+        </div>
+      </dl>
+    </article>
+  );
+}
+
+// "2026-12-17" -> "Thu, 17 Dec 2026". Parsed as UTC so the day never shifts.
+function formatDate(date: string) {
+  return new Intl.DateTimeFormat("en-GB", {
+    weekday: "short",
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+    timeZone: "UTC",
+  }).format(new Date(`${date}T00:00:00Z`));
+}
+
+// "18:00:00" -> "18:00" (Kuwait local time, stored as a plain clock time).
+function formatTime(time: string) {
+  return time.slice(0, 5);
+}
+
+function formatPrice(event: Event) {
+  if (event.is_free) return "Free";
+  if (event.ticket_price == null) return "Paid";
+  return `${Number(event.ticket_price).toFixed(3)} KWD`;
 }
