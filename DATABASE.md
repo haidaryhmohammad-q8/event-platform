@@ -7,6 +7,8 @@ The migrations that created this schema are saved in `supabase/migrations/`:
 - [`20261213154710_create_events_table.sql`](supabase/migrations/20261213154710_create_events_table.sql) creates `events`.
 - [`20261215135931_create_attendees_table.sql`](supabase/migrations/20261215135931_create_attendees_table.sql) creates `attendees`.
 - [`20261215143947_add_ticket_price_to_events.sql`](supabase/migrations/20261215143947_add_ticket_price_to_events.sql) adds `ticket_price` to `events`.
+- [`20261215145129_allow_public_read_events.sql`](supabase/migrations/20261215145129_allow_public_read_events.sql) adds the public read policy on `events`.
+- [`20261215145359_grant_select_events_to_public_roles.sql`](supabase/migrations/20261215145359_grant_select_events_to_public_roles.sql) grants read access on `events` to the public roles.
 
 ## Tables at a glance
 
@@ -64,10 +66,40 @@ These make filtering fast as the table grows:
 
 ### Row Level Security (RLS)
 
-RLS is **enabled** and there are **no policies yet**. This means nothing can be read or written
-through the public Supabase API (the `anon` and `authenticated` roles). Only admin access
-(the service role or the Supabase dashboard) can use the table. A read policy must be added
-before the website can show events.
+RLS is **enabled**. The public website reads events with Supabase's public (publishable) key, as
+the `anon` role. Two separate locks both have to allow it:
+
+1. **Table privilege (GRANT)**: may this role use the table at all? This project does not give new
+   tables any privileges automatically, so read access was granted explicitly:
+
+   ```sql
+   grant select on public.events to anon, authenticated;
+   ```
+
+2. **RLS policy**: which rows may it see? One policy allows reading every event:
+
+   ```sql
+   create policy "Anyone can read events"
+   on public.events
+   for select
+   to anon, authenticated
+   using (true);
+   ```
+
+Only reading is allowed. There is no `insert`, `update` or `delete` privilege or policy for the
+public roles, so the website and its visitors cannot add, change or remove events. Only admin access
+(the service role or the Supabase dashboard) can do that.
+
+**Verified on 2026-12-15** with the publishable key, through the Supabase API:
+
+| Action               | Result |
+|----------------------|--------|
+| Read `events`        | Allowed: returns all 3 events |
+| Insert into `events` | Refused (`permission denied`) |
+| Update `events`      | Refused (`permission denied`) |
+| Delete from `events` | Refused (`permission denied`) |
+| Read `attendees`     | Refused (`permission denied`) |
+| Insert into `attendees` | Refused (`permission denied`) |
 
 ## Table: `public.attendees`
 
@@ -99,9 +131,10 @@ Each row is one person attending one event.
 
 ### Row Level Security (RLS)
 
-RLS is **enabled** with **no policies yet**, the same as `events`. Nothing can be read or written
-through the public Supabase API; only admin access can use the table. This matters because the table
-holds personal data (names, emails, phone numbers).
+RLS is **enabled** with **no policies**, and the public roles have **no read or write privileges** on
+this table. Nothing can be read or written through the public Supabase API; only admin access can
+use the table. This is deliberate: the table holds personal data (names, emails, phone numbers).
+The public read access added for `events` does not apply here.
 
 ## Sample data
 
