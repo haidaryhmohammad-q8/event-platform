@@ -116,6 +116,9 @@ and is shown here in Kuwait time (UTC+3).
 Running `seed.sql` again would add duplicate copies of these events, because it has no
 check for existing rows.
 
+This table and `seed.sql` show the data as it was first inserted. The AI Workshop's start time
+was later changed to 18:00; see [Data changes](#data-changes).
+
 ## Questions
 
 Both queries are read-only `SELECT`s, saved in [`supabase/queries.sql`](supabase/queries.sql).
@@ -154,6 +157,9 @@ order by event_date, start_time;
 
 The Photography Workshop is not listed because it is not free.
 
+This answer was taken before the AI Workshop's start time changed to 18:00 (see
+[Data changes](#data-changes)). Running the query now would show 18:00 for it.
+
 ### 2. How many events are available in each category?
 
 ```sql
@@ -178,3 +184,31 @@ order by total_events desc, category;
 | Technology | 1            |
 
 Each category has one event, so they are listed alphabetically.
+
+## Data changes
+
+Changes made to existing rows after they were first inserted.
+
+### 2026-12-15: AI Workshop start time changed from 17:00 to 18:00
+
+```sql
+update public.events
+set start_time = '18:00'
+where id = '66758e3e-9f25-4d76-a680-f46e8e04da28';
+```
+
+**How it works:**
+- `set start_time = '18:00'` changes only the start time (Kuwait local time). Every other column
+  keeps its value, including `end_time` (20:00).
+- `where id = '…'` targets the AI Workshop by its unique ID, so only that one row can change.
+
+**Verified after running:**
+- The AI Workshop now starts at 18:00. All of its other fields are exactly as before.
+- The Winter Family Festival and Photography Workshop are completely unchanged.
+- The table still has 3 events, and `attendees` still has 0 rows.
+
+**AI Workshop after the change:**
+
+| Title       | Area    | Venue           | Date       | Start | End   | Free |
+|-------------|---------|-----------------|------------|-------|-------|------|
+| AI Workshop | Salmiya | Training Center | 2026-12-17 | 18:00 | 20:00 | Yes  |
