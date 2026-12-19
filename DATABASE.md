@@ -45,6 +45,7 @@ Each row is one event.
 | `created_at`  | `timestamptz` | Yes      | `now()`             | When the row was added. Set automatically. |
 | `ticket_price` | `numeric(10,3)` | No     |                     | Ticket price in Kuwaiti Dinar (KWD). Three decimal places because 1 KWD = 1,000 fils; up to 9,999,999.999. `numeric` stores exact values, so prices never get rounding errors. Added later by its own migration. |
 | `banner_url`  | `text`        | No       |                     | Public URL of the event's banner image in the `event-banners` Storage bucket. Empty (`null`) when the event has no image. Must point to that bucket (see the insert policy below). |
+| `user_id`     | `uuid`        | No       | `auth.uid()`        | Who created the event: the Supabase Auth user ID of the signed-in user, filled in **automatically** by the database (the website never sends it). Links to `auth.users(id)`. Empty (`null`) for the 5 events created before accounts existed (Day 9). |
 
 `ticket_price` is not linked to `is_free` by any rule: the database does not stop a free event
 from having a price above zero. Keeping the two consistent is up to whoever adds the data.
@@ -64,6 +65,7 @@ These make filtering fast as the table grows:
 | `events_event_date_idx`  | `event_date` | Filtering by date |
 | `events_category_idx`    | `category`   | Filtering by category |
 | `events_area_idx`        | `area`       | Filtering by area |
+| `events_user_id_idx`     | `user_id`    | Checking event ownership in the RLS policies |
 
 `is_free` has no index: it has only two values, so an index would rarely help.
 
@@ -89,48 +91,80 @@ the `anon` role. Two separate locks both have to allow it:
    using (true);
    ```
 
-3. **Creating events (temporary, Day 8 Part 1)**: visitors can add new events from the website's
-   Create Event form. The grant only covers the columns a visitor fills in, so `id` and
-   `created_at` are always set by the database:
+3. **Creating events (signed-in users only, Day 9)**: only the `authenticated` role (a signed-in
+   user) may insert, and only these columns. `id`, `created_at` and `user_id` are always set by
+   the database, so nobody can create an event in someone else's name:
 
    ```sql
    grant insert (title, description, category, area, venue,
                  event_date, start_time, end_time, is_free,
                  ticket_price, banner_url)
-   on public.events to anon, authenticated;
+   on public.events to authenticated;
 
-   create policy "Anyone can create events"
+   create policy "Signed-in users can create their own events"
    on public.events
    for insert
-   to anon, authenticated
+   to authenticated
    with check (
-     banner_url is null
-     or banner_url like 'https://ejakcbcuufdykbybfiso.supabase.co/storage/v1/object/public/event-banners/%'
+     user_id = (select auth.uid())
+     and (banner_url is null
+          or banner_url like 'https://ejakcbcuufdykbybfiso.supabase.co/storage/v1/object/public/event-banners/%')
    );
    ```
 
-   The policy only accepts an empty `banner_url` or a link into this project's `event-banners`
-   bucket, so nobody can attach an image from another website. The table's existing checks
-   (required fields, not blank) still apply.
+   `user_id` gets its default `auth.uid()`, which is the signed-in user's ID. The policy checks
+   it again, and also only accepts an empty `banner_url` or a link into this project's
+   `event-banners` bucket.
 
-There is no `update` or `delete` privilege or policy for the public roles, so visitors cannot change
-or remove events. Only admin access (the service role or the Supabase dashboard) can do that.
+4. **Deleting events (owners only, Day 9)**:
 
-> **Temporary:** anyone with the website link can create events without signing in. This is
-> deliberate for now and should be locked down (for example with authentication) later.
+   ```sql
+   grant delete on public.events to authenticated;
 
-**Verified on 2026-12-15** with the publishable key, through the Supabase API:
+   create policy "Users can delete their own events"
+   on public.events
+   for delete
+   to authenticated
+   using (user_id = (select auth.uid()));
+   ```
 
-| Action                                   | Result |
-|------------------------------------------|--------|
-| Read `events`                            | Allowed |
-| Insert into `events` (allowed columns)   | Allowed (tested from the website, see [Storage](#storage-event-banners)) |
-| Insert with `banner_url` from another site | Refused (row-level security) |
-| Insert that sets `id`                    | Refused (`permission denied`) |
-| Update `events`                          | Refused (`permission denied`) |
-| Delete from `events`                     | Refused (`permission denied`) |
-| Read `attendees`                         | Refused (`permission denied`) |
-| Insert into `attendees`                  | Refused (`permission denied`) |
+   Other people's events are invisible to `delete`, so trying to delete them removes 0 rows. The
+   5 older events have no owner (`user_id` is `null`), so nobody can delete them from the website,
+   only from the Supabase dashboard.
+
+**Summary of the 3 policies on `events`:**
+
+| Policy | Action | Who | Rule |
+|--------|--------|-----|------|
+| Anyone can read events | `SELECT` | visitors and signed-in users | every event (public browsing) |
+| Signed-in users can create their own events | `INSERT` | signed-in users | `user_id` must be their own ID |
+| Users can delete their own events | `DELETE` | signed-in users | only events where `user_id` is their own ID |
+
+There is no `update` privilege or policy, so nobody can edit events from the website. Visitors who
+are not signed in can only read. Unlike the other class projects (where users see only their own
+rows), **everyone sees all events**: what RLS protects here is who can create and delete them.
+
+Day 9 history: the Day 8 policy "Anyone can create events" and the visitors' (`anon`) insert grant
+were removed in migration `20261219120000_add_event_owners_and_rls.sql`.
+
+**Verified on 2026-12-19** in the database, acting as a visitor (`anon`), as the signed-in account
+and as a made-up second user. Every test ran in a sub-transaction that was rolled back, used only
+temporary test events, and left the real data unchanged (same fingerprints before and after):
+
+| # | Test | Result |
+|---|------|--------|
+| 1 | Visitor reads events | Allowed: sees all 5 events |
+| 2 | Visitor creates an event | Refused: permission error (`42501`) |
+| 3 | Signed-in user creates an event | Allowed: `user_id` set to their own ID automatically |
+| 4 | Signed-in user sends someone else's `user_id` | Refused: permission error (`42501`) |
+| 5 | Another user deletes my event | Blocked by RLS: 0 rows deleted |
+| 6 | Owner deletes their own event | Allowed: 1 row deleted |
+| 7 | Signed-in user deletes an event with no owner | Blocked by RLS: 0 rows deleted |
+| 8 | Visitor deletes an event | Refused: permission error (`42501`) |
+| 9 | Signed-in user edits an event | Refused: permission error (`42501`) |
+
+No unexpected errors. `attendees` stays fully private (no privileges for visitors or signed-in
+users).
 
 ## Storage: `event-banners`
 
@@ -154,23 +188,25 @@ values ('event-banners', 'event-banners', true, 5242880,
 ### Upload policy
 
 ```sql
-create policy "Anyone can upload event banners"
+create policy "Signed-in users can upload event banners"
 on storage.objects
 for insert
-to anon, authenticated
+to authenticated
 with check (
   bucket_id = 'event-banners'
   and lower(storage.extension(name)) in ('jpg', 'jpeg', 'png', 'webp', 'gif')
 );
 ```
 
-- **Only `insert`**: visitors can add new files, and only with an image file extension.
-- **No `update` or `delete` policy**: visitors cannot replace (overwrite) or remove any file.
+- **Only `insert`, signed-in users only** (since Day 9; on Day 8 anyone could upload): new files
+  only, and only with an image file extension.
+- **No `update` or `delete` policy**: nobody can replace (overwrite) or remove a file from the
+  website. Deleting an event therefore leaves its image in the bucket.
 - The website names each file with a random UUID (for example `893e0f15-….png`), so uploads never
   clash with each other.
 
-> **Temporary:** anyone can upload images without signing in. If an image uploads but the event
-> then fails to save, the image stays in the bucket without an event.
+> If an image uploads but the event then fails to save, the image stays in the bucket without an
+> event.
 
 ### How the website uses it
 
@@ -200,6 +236,20 @@ on the website.
 | Delete the test image (single and bulk) | Storage API | Not deleted; the image is still there |
 | Open the image's public URL | Browser / API | Works: HTTP 200, `image/png` |
 | The 3 original events | Database | Unchanged (compared with a snapshot); `banner_url` is empty |
+
+## Accounts: Supabase Auth (Day 9)
+
+Users sign up and log in with an email and password (Supabase Auth). Accounts are stored by
+Supabase in `auth.users`; this project adds no table of its own for them.
+
+- Email confirmation is turned **off** for the class exercise, so a new account can log in at once.
+  Turn it back on (Authentication → Sign In / Providers → Email) for a real launch.
+- Website pages: `/signup`, `/login`, and a **Log out** button in the header. The session is kept in
+  the browser, and requests are then made as that user (`authenticated` role with their user ID).
+- `/events/new` (Create event) is for signed-in users only. Visitors are sent to `/login` and come
+  back after logging in.
+- Each event card shows a **Delete** button only to the event's creator (the database enforces the
+  same rule; see the `events` policies above).
 
 ## Edge Function: `generate-event-description`
 

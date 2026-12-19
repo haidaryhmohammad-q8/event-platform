@@ -9,11 +9,18 @@ if (!url || !key) {
   );
 }
 
+const isBrowser = typeof window !== "undefined";
+
 // Uses the public (publishable) key: it can only do what RLS allows.
-// For this project that is reading and creating events, and uploading
-// new files to the event-banners bucket. Nothing else.
+// In the browser it keeps the signed-in user's session (in localStorage), so
+// requests are made as that user. On the server it never holds a session, so
+// server-rendered pages only see public data.
 export const supabase = createClient(url, key, {
-  auth: { persistSession: false },
+  auth: {
+    persistSession: isBrowser,
+    autoRefreshToken: isBrowser,
+    detectSessionInUrl: false,
+  },
 });
 
 export const BANNER_BUCKET = "event-banners";
@@ -41,4 +48,5 @@ export type Event = {
   is_free: boolean;
   ticket_price: number | null;
   banner_url: string | null;
+  user_id: string | null; // who created it; null for the original sample events
 };

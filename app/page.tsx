@@ -1,8 +1,9 @@
 import { Suspense } from "react";
 import Image from "next/image";
-import Link from "next/link";
 import { connection } from "next/server";
 import { supabase, type Event } from "@/lib/supabase";
+import { DeleteEventButton } from "./delete-event-button";
+import { UserMenu } from "./user-menu";
 
 export default function Home() {
   return (
@@ -16,12 +17,7 @@ export default function Home() {
             Discover local events in Kuwait.
           </p>
         </div>
-        <Link
-          href="/events/new"
-          className="inline-flex w-fit items-center rounded-full bg-zinc-900 px-5 py-2.5 text-sm font-medium text-white hover:bg-zinc-700 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-zinc-300"
-        >
-          Create event
-        </Link>
+        <UserMenu />
       </header>
 
       <Suspense fallback={<p className="text-zinc-500">Loading events…</p>}>
@@ -38,7 +34,7 @@ async function EventList() {
   const { data, error } = await supabase
     .from("events")
     .select(
-      "id, title, description, category, area, venue, event_date, start_time, end_time, is_free, ticket_price, banner_url",
+      "id, title, description, category, area, venue, event_date, start_time, end_time, is_free, ticket_price, banner_url, user_id",
     )
     .order("event_date", { ascending: true })
     .order("start_time", { ascending: true });
@@ -150,6 +146,14 @@ function EventCard({ event }: { event: Event }) {
             </dd>
           </div>
         </dl>
+
+        <div className="mt-auto">
+          <DeleteEventButton
+            eventId={event.id}
+            ownerId={event.user_id}
+            title={event.title}
+          />
+        </div>
       </div>
     </article>
   );

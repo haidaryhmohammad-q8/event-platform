@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { CreateEventForm } from "./create-event-form";
+import { RequireLogin } from "./require-login";
 
 export const metadata: Metadata = {
   title: "Create event · Event Platform",
@@ -20,7 +21,9 @@ export default function NewEventPage() {
         Create event
       </h1>
 
-      <CreateEventForm />
+      <RequireLogin next="/events/new">
+        <CreateEventForm />
+      </RequireLogin>
     </main>
   );
 }
